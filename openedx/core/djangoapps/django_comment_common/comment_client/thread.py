@@ -82,6 +82,10 @@ class Thread(models.Model):
             else:
                 if user_id := params.get('user_id'):
                     params['user_id'] = str(user_id)
+                if commentable_ids := params.get('commentable_ids'):
+                    params['commentable_ids'] = commentable_ids.split(',')
+                elif commentable_id := query_params.get('commentable_id'):
+                    params['commentable_ids'] = [commentable_id]
                 response = forum_api.get_user_threads(**params)
         else:
             response = utils.perform_request(

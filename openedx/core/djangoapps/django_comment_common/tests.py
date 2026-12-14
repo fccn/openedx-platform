@@ -1,11 +1,15 @@
 # pylint: disable=missing-docstring
 
 
+from unittest import mock
+
+import ddt
 import pytest
 from django.test import TestCase
 from opaque_keys.edx.locator import CourseLocator
 
 from openedx.core.djangoapps.course_groups.cohorts import CourseCohortsSettings
+from openedx.core.djangoapps.django_comment_common.comment_client import thread as cc_thread
 from openedx.core.djangoapps.django_comment_common.models import CourseDiscussionSettings, Role
 from common.djangoapps.student.models import CourseEnrollment
 from common.djangoapps.student.tests.factories import UserFactory
@@ -132,3 +136,35 @@ class CourseDiscussionSettingsTest(ModuleStoreTestCase):
                 discussion_settings.update({field['name']: invalid_value})
 
             assert str(value_error.value) == exception_msg_template.format(field['name'], field['type'].__name__)
+
+
+@ddt.ddt
+class ThreadSearchForumV2Test(TestCase):
+    """
+    Thread.search sends the topic ids to the forum v2 API as a list, which the forum uses in a MongoDB "$in".
+    """
+
+    @ddt.data(
+        ({"commentable_ids": "topic_x,topic_meow"}, ["topic_x", "topic_meow"]),
+        ({"commentable_ids": "topic_x"}, ["topic_x"]),
+        ({"commentable_id": "topic_x"}, ["topic_x"]),
+    )
+    @ddt.unpack
+    def test_topic_ids_sent_as_list(self, topic_params, expected_commentable_ids):
+        with mock.patch.object(cc_thread, "is_forum_v2_enabled", return_value=True), mock.patch.object(
+            cc_thread.forum_api, "get_user_threads", return_value={"collection": []}
+        ) as mock_get_user_threads:
+            cc_thread.Thread.search({"course_id": "course-v1:x+y+z", "user_id": 1, **topic_params})
+
+        _, kwargs = mock_get_user_threads.call_args
+        assert kwargs["commentable_ids"] == expected_commentable_ids
+        assert "commentable_id" not in kwargs
+
+    def test_no_topic_ids(self):
+        with mock.patch.object(cc_thread, "is_forum_v2_enabled", return_value=True), mock.patch.object(
+            cc_thread.forum_api, "get_user_threads", return_value={"collection": []}
+        ) as mock_get_user_threads:
+            cc_thread.Thread.search({"course_id": "course-v1:x+y+z", "user_id": 1})
+
+        _, kwargs = mock_get_user_threads.call_args
+        assert "commentable_ids" not in kwargs
