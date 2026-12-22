@@ -141,7 +141,7 @@ class CourseDiscussionSettingsTest(ModuleStoreTestCase):
 @ddt.ddt
 class ThreadSearchForumV2Test(TestCase):
     """
-    Thread.search sends the topic ids to the forum v2 API as a list, which the forum uses in a MongoDB "$in".
+    Thread.search sends the topic ids to the forum API as a list, which the forum uses in a MongoDB "$in".
     """
 
     @ddt.data(
@@ -151,7 +151,7 @@ class ThreadSearchForumV2Test(TestCase):
     )
     @ddt.unpack
     def test_topic_ids_sent_as_list(self, topic_params, expected_commentable_ids):
-        with mock.patch.object(cc_thread, "is_forum_v2_enabled", return_value=True), mock.patch.object(
+        with mock.patch.object(
             cc_thread.forum_api, "get_user_threads", return_value={"collection": []}
         ) as mock_get_user_threads:
             cc_thread.Thread.search({"course_id": "course-v1:x+y+z", "user_id": 1, **topic_params})
@@ -161,7 +161,7 @@ class ThreadSearchForumV2Test(TestCase):
         assert "commentable_id" not in kwargs
 
     def test_no_topic_ids(self):
-        with mock.patch.object(cc_thread, "is_forum_v2_enabled", return_value=True), mock.patch.object(
+        with mock.patch.object(
             cc_thread.forum_api, "get_user_threads", return_value={"collection": []}
         ) as mock_get_user_threads:
             cc_thread.Thread.search({"course_id": "course-v1:x+y+z", "user_id": 1})
