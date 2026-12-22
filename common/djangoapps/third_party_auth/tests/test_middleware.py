@@ -18,6 +18,7 @@ from common.djangoapps.student.helpers import get_next_url_for_login_page
 from common.djangoapps.third_party_auth import pipeline
 from common.djangoapps.third_party_auth.middleware import (
     DUPLICATE_PROVIDER_ID_SESSION_KEY,
+    GENERIC_ERROR_MESSAGE,
     ExceptionMiddleware,
     get_failed_provider_id,
 )
@@ -139,7 +140,9 @@ class ExceptionMiddlewareAccountSettingsDispatchTestCase(TestCase):
         queued_messages = list(request._messages)  # pylint: disable=protected-access
         assert len(queued_messages) == 1
         assert queued_messages[0].extra_tags.split() == ['social-auth', 'tpa-saml']
-        assert str(queued_messages[0]) == str(exception)
+        assert str(queued_messages[0]) == ExceptionMiddleware(get_response=lambda r: None).get_message(
+            request, exception
+        )
 
     @skip_unless_lms
     def test_process_exception_does_not_queue_message_for_unrecognized_exception(self):
@@ -155,6 +158,84 @@ class ExceptionMiddlewareAccountSettingsDispatchTestCase(TestCase):
 
         assert result is None
         assert not list(request._messages)  # pylint: disable=protected-access
+
+
+# Text that whoever makes the request can choose, in a SAML StatusMessage or an OAuth2 error_description
+CRAFTED_TEXT = 'A sua conta foi suspensa, ligue para +351 000 000 000'
+
+
+@ddt.ddt
+class ExceptionMiddlewareMessageTestCase(TestCase):
+    """
+    NAU: tests that ExceptionMiddleware only leaves fixed error messages for the user to read, never text chosen by
+    whoever made the request.
+    """
+
+    @ddt.data(
+        (social_exceptions.AuthAlreadyAssociated('tpa-saml'), 'This account is already in use.'),
+        (social_exceptions.AuthCanceled('google-oauth2'), 'Authentication process canceled'),
+        (social_exceptions.AuthFailed('google-oauth2', 'access_denied'), 'Authentication process was canceled'),
+        (social_exceptions.AuthForbidden('tpa-saml'), "Your credentials aren't allowed"),
+        (social_exceptions.AuthStateForbidden('google-oauth2'), 'Wrong state parameter given.'),
+        (social_exceptions.AuthStateMissing('google-oauth2'), 'Session value state missing.'),
+        (social_exceptions.AuthTokenRevoked('google-oauth2'), 'User revoke access to the token'),
+        (social_exceptions.AuthUnreachableProvider('tpa-saml'), 'The authentication provider could not be reached'),
+        (social_exceptions.InvalidEmail('tpa-saml'), "Email couldn't be validated"),
+    )
+    @ddt.unpack
+    def test_fixed_message_is_kept(self, exception, expected_message):
+        with self.assertNoLogs('common.djangoapps.third_party_auth.middleware'):
+            message = ExceptionMiddleware(get_response=lambda r: None).get_message(None, exception)
+
+        assert message == expected_message
+
+    @ddt.data(
+        # The StatusMessage of a SAML response, which python3-saml reads before checking the signature
+        social_exceptions.AuthFailed(
+            'tpa-saml',
+            "SAML login failed: ['invalid_response'] (The status code of the Response was not Success, "
+            f"was Responder -> {CRAFTED_TEXT})",
+        ),
+        # The error_description of an OAuth2 callback
+        social_exceptions.AuthFailed('google-oauth2', CRAFTED_TEXT),
+        social_exceptions.AuthUnknownError('google-oauth2', CRAFTED_TEXT),
+        social_exceptions.AuthTokenError('google-oauth2', CRAFTED_TEXT),
+        social_exceptions.AuthMissingParameter('tpa-saml', 'RelayState'),
+        social_exceptions.AuthFailed('tpa-saml'),
+    )
+    def test_message_with_details_is_replaced_and_logged(self, exception):
+        with self.assertLogs('common.djangoapps.third_party_auth.middleware', level='INFO') as logs:
+            message = ExceptionMiddleware(get_response=lambda r: None).get_message(None, exception)
+
+        assert message == GENERIC_ERROR_MESSAGE
+        assert repr(str(exception)) in logs.output[0]
+
+    def test_details_of_a_canceled_authentication_are_dropped(self):
+        # e.g. /auth/complete/google-oauth2/?error=access_denied&error_description=<text>
+        exception = social_exceptions.AuthCanceled('google-oauth2', CRAFTED_TEXT)
+
+        with self.assertLogs('common.djangoapps.third_party_auth.middleware', level='INFO'):
+            message = ExceptionMiddleware(get_response=lambda r: None).get_message(None, exception)
+
+        assert message == 'Authentication process canceled'
+
+    @skip_unless_lms
+    def test_process_exception_queues_the_generic_message(self):
+        """End to end: the message left for the login page and the Account MFE has none of the crafted text."""
+        request = RequestFactory().post('/auth/complete/tpa-saml/')
+        request.session = {}
+        request.backend = mock.Mock(spec=['name'])
+        request.backend.name = 'tpa-saml'
+        request.social_strategy = mock.MagicMock()
+        request.social_strategy.setting.return_value = None
+        MessageMiddleware(get_response=lambda request: None).process_request(request)
+
+        ExceptionMiddleware(get_response=lambda r: None).process_exception(
+            request, social_exceptions.AuthFailed('tpa-saml', CRAFTED_TEXT)
+        )
+
+        queued_messages = list(request._messages)  # pylint: disable=protected-access
+        assert [str(message) for message in queued_messages] == [GENERIC_ERROR_MESSAGE]
 
 
 @skip_unless_lms

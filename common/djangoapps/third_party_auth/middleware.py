@@ -10,8 +10,19 @@ from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.deprecation import MiddlewareMixin
 from django.utils.translation import gettext as _
+from django.utils.translation import gettext_noop
 from requests import HTTPError
-from social_core.exceptions import AuthAlreadyAssociated
+from social_core.exceptions import (
+    AuthAlreadyAssociated,
+    AuthCanceled,
+    AuthFailed,
+    AuthForbidden,
+    AuthStateForbidden,
+    AuthStateMissing,
+    AuthTokenRevoked,
+    AuthUnreachableProvider,
+    InvalidEmail,
+)
 from social_django.middleware import SocialAuthExceptionMiddleware
 
 from common.djangoapps.student.helpers import get_next_url_for_login_page
@@ -27,6 +38,24 @@ log = logging.getLogger(__name__)
 # provider is saved here while the request that failed still has it. It is read, and removed, by
 # openedx.core.djangoapps.user_api.views.ThirdPartyAuthErrorMessageView to name the provider in the message.
 DUPLICATE_PROVIDER_ID_SESSION_KEY = 'nau_tpa_duplicate_provider_id'
+
+# NAU: the third party auth error messages shown to the user as they are: fixed texts, translated in the theme.
+# Any other message can carry text chosen by whoever made the request, e.g. "Authentication failed: <details>" with the
+# StatusMessage of a SAML response (python3-saml reads it before checking the signature) or the error_description of an
+# OAuth2 callback. Those messages are only logged, and the user gets GENERIC_ERROR_MESSAGE instead.
+SAFE_ERROR_MESSAGES = frozenset(str(exception) for exception in (
+    AuthAlreadyAssociated(None),
+    AuthCanceled(None),
+    AuthFailed(None, 'access_denied'),
+    AuthForbidden(None),
+    AuthStateForbidden(None),
+    AuthStateMissing(None),
+    AuthTokenRevoked(None),
+    AuthUnreachableProvider(None),
+    InvalidEmail(None),
+))
+# Translated where it is shown, like the social_core messages.
+GENERIC_ERROR_MESSAGE = gettext_noop('The authentication could not be completed. Please try again.')
 
 
 def get_failed_provider_id(request):
@@ -74,6 +103,26 @@ class ExceptionMiddleware(SocialAuthExceptionMiddleware, MiddlewareMixin):
             redirect_uri = pipeline.AUTH_DISPATCH_URLS[auth_entry]
 
         return redirect_uri
+
+    def get_message(self, request, exception):
+        """
+        NAU: returns the error message to show to the user, one of SAFE_ERROR_MESSAGES or GENERIC_ERROR_MESSAGE.
+
+        It is the only message that SocialAuthExceptionMiddleware saves, for both the login page and the Account MFE.
+        The details of a canceled authentication are dropped. The original message is logged when it is not shown.
+        """
+        message = super().get_message(request, exception)
+        if isinstance(exception, AuthCanceled):
+            safe_message = str(AuthCanceled(None))
+        elif message in SAFE_ERROR_MESSAGES:
+            safe_message = message
+        else:
+            safe_message = GENERIC_ERROR_MESSAGE
+
+        if safe_message != message:
+            # repr, so the logged text can't forge log lines
+            log.info('Third party auth error message replaced by %r: %r', safe_message, message)
+        return safe_message
 
     def process_exception(self, request, exception):
         """Handles specific exception raised by Python Social Auth eg HTTPError."""
