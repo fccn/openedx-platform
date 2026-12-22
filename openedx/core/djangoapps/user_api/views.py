@@ -249,8 +249,7 @@ class ThirdPartyAuthErrorMessageView(APIView):
 
         The social_core messages are not translated by social_core: they are translated here when the theme has a
         translation for them, as openedx.core.djangoapps.user_authn.views.utils does for the login and registration
-        pages. Messages with variable details (e.g. "Authentication failed: ...") never get here, see
-        common.djangoapps.third_party_auth.middleware.ExceptionMiddleware.get_message.
+        pages. A message with variable details (e.g. "Authentication failed: ...") is returned as it is.
         """
         from common.djangoapps.third_party_auth import provider  # pylint: disable=import-outside-toplevel
 

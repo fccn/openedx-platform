@@ -10,22 +10,12 @@ from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.deprecation import MiddlewareMixin
 from django.utils.translation import gettext as _
-from django.utils.translation import gettext_noop
 from requests import HTTPError
-from social_core.exceptions import (
-    AuthAlreadyAssociated,
-    AuthCanceled,
-    AuthFailed,
-    AuthForbidden,
-    AuthStateForbidden,
-    AuthStateMissing,
-    AuthTokenRevoked,
-    AuthUnreachableProvider,
-    InvalidEmail,
-)
+from social_core.exceptions import AuthAlreadyAssociated
 from social_django.middleware import SocialAuthExceptionMiddleware
 
 from common.djangoapps.student.helpers import get_next_url_for_login_page
+from openedx.core.djangoapps.plugins.plugin_extension_points import run_extension_point
 
 from . import pipeline, provider
 from .saml import SAMLAuthBackend
@@ -38,24 +28,6 @@ log = logging.getLogger(__name__)
 # provider is saved here while the request that failed still has it. It is read, and removed, by
 # openedx.core.djangoapps.user_api.views.ThirdPartyAuthErrorMessageView to name the provider in the message.
 DUPLICATE_PROVIDER_ID_SESSION_KEY = 'nau_tpa_duplicate_provider_id'
-
-# NAU: the third party auth error messages shown to the user as they are: fixed texts, translated in the theme.
-# Any other message can carry text chosen by whoever made the request, e.g. "Authentication failed: <details>" with the
-# StatusMessage of a SAML response (python3-saml reads it before checking the signature) or the error_description of an
-# OAuth2 callback. Those messages are only logged, and the user gets GENERIC_ERROR_MESSAGE instead.
-SAFE_ERROR_MESSAGES = frozenset(str(exception) for exception in (
-    AuthAlreadyAssociated(None),
-    AuthCanceled(None),
-    AuthFailed(None, 'access_denied'),
-    AuthForbidden(None),
-    AuthStateForbidden(None),
-    AuthStateMissing(None),
-    AuthTokenRevoked(None),
-    AuthUnreachableProvider(None),
-    InvalidEmail(None),
-))
-# Translated where it is shown, like the social_core messages.
-GENERIC_ERROR_MESSAGE = gettext_noop('The authentication could not be completed. Please try again.')
 
 
 def get_failed_provider_id(request):
@@ -106,23 +78,21 @@ class ExceptionMiddleware(SocialAuthExceptionMiddleware, MiddlewareMixin):
 
     def get_message(self, request, exception):
         """
-        NAU: returns the error message to show to the user, one of SAFE_ERROR_MESSAGES or GENERIC_ERROR_MESSAGE.
+        NAU: returns the error message saved for the user, which the login page and the Account MFE show.
 
-        It is the only message that SocialAuthExceptionMiddleware saves, for both the login page and the Account MFE.
-        The details of a canceled authentication are dropped. The original message is logged when it is not shown.
+        The NAU_THIRD_PARTY_AUTH_ERROR_MESSAGE extension point, set by nau-openedx-extensions, can replace it: it gets
+        the request, the exception and the message, and returns the message to show, or None to keep it. A failure in
+        it must never get in the way of handling the original error, so it is only logged.
         """
         message = super().get_message(request, exception)
-        if isinstance(exception, AuthCanceled):
-            safe_message = str(AuthCanceled(None))
-        elif message in SAFE_ERROR_MESSAGES:
-            safe_message = message
-        else:
-            safe_message = GENERIC_ERROR_MESSAGE
-
-        if safe_message != message:
-            # repr, so the logged text can't forge log lines
-            log.info('Third party auth error message replaced by %r: %r', safe_message, message)
-        return safe_message
+        try:
+            nau_message = run_extension_point(
+                'NAU_THIRD_PARTY_AUTH_ERROR_MESSAGE', request=request, exception=exception, message=message,
+            )
+        except Exception:  # pylint: disable=broad-except
+            log.exception('The NAU_THIRD_PARTY_AUTH_ERROR_MESSAGE extension point failed')
+            nau_message = None
+        return message if nau_message is None else nau_message
 
     def process_exception(self, request, exception):
         """Handles specific exception raised by Python Social Auth eg HTTPError."""
